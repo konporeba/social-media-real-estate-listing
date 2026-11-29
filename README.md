@@ -166,10 +166,10 @@ curl http://localhost:8000/health
 | 10 | Validation layer + regeneration loop | ✅ Done |
 | 11 | Human review API | ✅ Done |
 | 12 | Publisher in shadow mode | ✅ Done |
-| 13 | Shadow validation + human sign-off | 🟡 Partial |
-| 14 | Live cut-over | 🟡 Partial |
+| 13 | Shadow validation + human sign-off | ✅ Done |
+| 14 | Live cut-over | ✅ Done |
 | 15 | React frontend | ✅ Done |
-| 16 | Production deployment (Cloudflare Tunnel) | 🟡 Partial |
+| 16 | Production deployment (Cloudflare Tunnel) | ✅ Done |
 
 ---
 
