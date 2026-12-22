@@ -5,6 +5,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 from agents.validation import (
+    REQUIRED_CONTACT_FOOTER,
     ValidationAgent,
     _price_in_text,
     _validate_post,
@@ -26,36 +27,39 @@ def _data(
     return PropertyData(url=url, title="Willa testowa", price=price, category=category)
 
 
-def _fb(text: str) -> str:
-    """Pad text to a valid Facebook-length post with URL, price, category, hashtags."""
-    base = (
-        f"{text} {CATEGORY}. Cena: 235 000 EUR. "
-        f"Więcej informacji: {URL} "
-        "#nieruchomości #hiszpania #costadelsol"
-    )
-    # Pad to at least 300 chars
-    while len(base) < 300:
+def _pad(base: str, min_len: int = 450) -> str:
+    """Pad a post to comfortably above the 400-char minimum."""
+    while len(base) < min_len:
         base += " nieruchomość"
     return base
+
+
+def _fb(text: str) -> str:
+    """A Facebook post that satisfies every rule; tests break one rule at a time."""
+    return _pad(
+        f"{text} {CATEGORY}. Cena od 235 000 EUR. "
+        f"Więcej informacji: {URL}\n"
+        f"{REQUIRED_CONTACT_FOOTER}\n"
+        "#nieruchomości #hiszpania #costadelsol"
+    )
 
 
 def _ig(text: str) -> str:
-    base = (
-        f"{text}\n{CATEGORY}\nCena: 235 000 EUR\n{URL}\n"
-        "#nieruchomości #hiszpania #costadelsol #dom #sprzedaz "
-        "#murcja #inwestycja #property #realestate #spain "
-        "#domnadelsol #wakacje"
+    # Instagram: no URL required ("link in bio"), 3–5 hashtags
+    return _pad(
+        f"{text}\n{CATEGORY}\nCena od 235 000 EUR\n"
+        f"{REQUIRED_CONTACT_FOOTER}\n"
+        "#nieruchomości #hiszpania #costadelsol #dom #inwestycja"
     )
-    while len(base) < 200:
-        base += " x"
-    return base
 
 
 def _li(text: str) -> str:
-    base = f"{text} {CATEGORY}. Cena: 235 000 EUR. Doskonała inwestycja. {URL} #nieruchomości"
-    while len(base) < 400:
-        base += " nieruchomość"
-    return base
+    # LinkedIn: 0–3 hashtags
+    return _pad(
+        f"{text} {CATEGORY}. Cena od 235 000 EUR. Doskonała inwestycja. {URL}\n"
+        f"{REQUIRED_CONTACT_FOOTER}\n"
+        "#nieruchomości"
+    )
 
 
 # ── _price_in_text ────────────────────────────────────────────────────────────
@@ -135,6 +139,28 @@ def test_url_check_skipped_when_none():
 def test_price_present_passes():
     errors, _ = _validate_post(_fb("Test."), "facebook", _data())
     assert not any("price" in e for e in errors)
+
+
+def test_price_prefix_missing_fails():
+    content = _fb("Test.").replace("Cena od", "Cena")
+    errors, _ = _validate_post(content, "facebook", _data())
+    assert "price prefix 'Cena od' missing" in errors
+
+
+def test_contact_footer_missing_fails():
+    content = _fb("Test.").replace(REQUIRED_CONTACT_FOOTER, "")
+    errors, _ = _validate_post(content, "facebook", _data())
+    assert "required contact footer missing" in errors
+
+
+def test_clean_posts_have_no_errors():
+    for platform, post in (
+        ("facebook", _fb("Test.")),
+        ("instagram", _ig("Test.")),
+        ("linkedin", _li("Test.")),
+    ):
+        errors, _ = _validate_post(post, platform, _data())
+        assert errors == [], (platform, errors)
 
 
 def test_price_missing_fails():

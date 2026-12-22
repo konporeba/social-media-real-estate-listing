@@ -6,7 +6,6 @@ All DB calls and platform posts are mocked — no network, no Supabase.
 from __future__ import annotations
 
 from datetime import UTC
-from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -150,40 +149,52 @@ async def test_post_to_platform_live_calls_facebook_api() -> None:
     assert "pg123" in mock_client.post.call_args[0][0]
 
 
-# ── Tests for _check_token_expiry ─────────────────────────────────────────────
+# ── Tests for days_until_expiry ───────────────────────────────────────────────
 
 
-def test_token_expiry_no_warning_when_blank() -> None:
-    from tools.social import _check_token_expiry
+def test_token_expiry_blank_means_no_check() -> None:
+    from tools.social import days_until_expiry
 
-    # should not raise; empty string means disabled
-    _check_token_expiry("", "linkedin")
+    assert days_until_expiry("", "linkedin") is None
 
 
-def test_token_expiry_logs_warning_when_within_7_days(caplog: Any) -> None:
-    import logging
+def test_token_expiry_counts_days_within_warning_window() -> None:
     from datetime import datetime, timedelta
 
-    from tools.social import _check_token_expiry
+    from tools.social import TOKEN_EXPIRY_WARN_DAYS, days_until_expiry
 
     soon = (datetime.now(UTC) + timedelta(days=3)).strftime("%Y-%m-%d")
-    with caplog.at_level(logging.WARNING):
-        _check_token_expiry(soon, "linkedin")
-    # structlog doesn't use caplog in all configs, but _check_token_expiry should not raise
-    # and the path through the warning branch is tested
+    days = days_until_expiry(soon, "linkedin")
+    assert days == 3
+    assert days <= TOKEN_EXPIRY_WARN_DAYS
 
 
-def test_token_expiry_no_warning_when_far_future() -> None:
-    from tools.social import _check_token_expiry
+def test_token_expiry_today_is_zero_not_negative() -> None:
+    """A bare date parses to midnight; it must still count as 'expires today'."""
+    from datetime import datetime
 
-    _check_token_expiry("2099-12-31", "linkedin")
+    from tools.social import days_until_expiry
+
+    today = datetime.now(UTC).strftime("%Y-%m-%d")
+    assert days_until_expiry(today, "linkedin") == 0
 
 
-def test_token_expiry_handles_invalid_date() -> None:
-    from tools.social import _check_token_expiry
+def test_token_expiry_far_future() -> None:
+    from tools.social import TOKEN_EXPIRY_WARN_DAYS, days_until_expiry
 
-    # should log error, not raise
-    _check_token_expiry("not-a-date", "linkedin")
+    assert days_until_expiry("2099-12-31", "linkedin") > TOKEN_EXPIRY_WARN_DAYS
+
+
+def test_token_expiry_lapsed_is_negative() -> None:
+    from tools.social import days_until_expiry
+
+    assert days_until_expiry("2000-01-01", "linkedin") < 0
+
+
+def test_token_expiry_invalid_date_returns_none() -> None:
+    from tools.social import days_until_expiry
+
+    assert days_until_expiry("not-a-date", "linkedin") is None
 
 
 # ── Full run() tests ───────────────────────────────────────────────────────────
