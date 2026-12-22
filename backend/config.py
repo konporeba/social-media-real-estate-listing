@@ -42,6 +42,16 @@ class Settings(BaseSettings):
     linkedin_access_token: str = ""
     linkedin_organization_id: str = ""
     linkedin_token_expiry: str = ""  # ISO date e.g. "2026-12-31"; blank = no check
+    # Automatic refresh (Community Management API apps get 365-day refresh tokens).
+    # When all three are set, access tokens are refreshed automatically and
+    # LINKEDIN_ACCESS_TOKEN becomes an optional fallback.
+    linkedin_client_id: str = ""
+    linkedin_client_secret: str = ""
+    linkedin_refresh_token: str = ""
+    linkedin_refresh_token_expiry: str = ""  # ISO date; drives the reminder email when set
+    # LinkedIn-Version header (YYYYMM) for the versioned REST API.  LinkedIn supports
+    # each version for ~12 months; bump this when LinkedIn reports it as sunset.
+    linkedin_api_version: str = "202610"
 
     # Gmail (error alerts — Gate 13)
     gmail_address: str = ""

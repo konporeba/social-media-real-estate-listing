@@ -5,12 +5,13 @@ shadow mode  (PUBLISH_MODE=shadow, default for local dev):
     Does NOT call any external API — safe to run anytime.
 
 live mode    (PUBLISH_MODE=live):
-    Calls the real platform APIs (Meta Graph API, LinkedIn ugcPosts).
+    Calls the real platform APIs (Meta Graph API, LinkedIn versioned REST Posts API).
     Requires META_ACCESS_TOKEN, LINKEDIN_ACCESS_TOKEN etc. in .env.
 """
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from urllib.parse import urlparse
 
@@ -22,7 +23,18 @@ log = structlog.get_logger()
 PLATFORMS = ("facebook", "instagram", "linkedin")
 
 GRAPH_BASE = "https://graph.facebook.com/v21.0"
-LINKEDIN_BASE = "https://api.linkedin.com/v2"
+# Versioned LinkedIn Marketing API (Community Management API product).  The legacy
+# /v2/ugcPosts and /v2/assets endpoints are not granted to new Community Management apps.
+LINKEDIN_BASE = "https://api.linkedin.com/rest"
+
+
+def linkedin_headers(access_token: str, api_version: str) -> dict[str, str]:
+    """Headers every versioned LinkedIn REST call needs."""
+    return {
+        "Authorization": f"Bearer {access_token}",
+        "LinkedIn-Version": api_version,
+        "X-Restli-Protocol-Version": "2.0.0",
+    }
 
 
 # ── Shadow helpers ─────────────────────────────────────────────────────────────
@@ -61,6 +73,15 @@ def days_until_expiry(expiry_iso: str, platform: str) -> int | None:
     if expiry.tzinfo is None:
         expiry = expiry.replace(tzinfo=UTC)
     return (expiry.date() - datetime.now(UTC).date()).days
+
+
+def linkedin_reminder_expiry(settings) -> str:
+    """The LinkedIn date that needs human action: the refresh token's when refreshing."""
+    from tools.linkedin_auth import refresh_configured
+
+    if refresh_configured(settings):
+        return settings.linkedin_refresh_token_expiry
+    return settings.linkedin_token_expiry
 
 
 # ── Live helpers ───────────────────────────────────────────────────────────────
@@ -218,88 +239,107 @@ async def live_post_linkedin(
     org_id: str,
     access_token: str,
 ) -> str:
-    """Register image asset, upload it, then POST /ugcPosts as organization."""
+    """Download the draft image from Supabase Storage and publish it to the org page."""
     from config import get_settings
 
     s = get_settings()
-    days_left = days_until_expiry(s.linkedin_token_expiry, "linkedin")
+    days_left = days_until_expiry(linkedin_reminder_expiry(s), "linkedin")
     if days_left is not None and days_left <= TOKEN_EXPIRY_WARN_DAYS:
         # The scheduler owns the expiry email; publishing only records the fact.
         log.warning("token_expiry_warning", platform="linkedin", days_left=days_left)
 
-    author_urn = f"urn:li:organization:{org_id}"
-    auth_headers = {
-        "Authorization": f"Bearer {access_token}",
-        "X-Restli-Protocol-Version": "2.0.0",
-    }
-
     async with httpx.AsyncClient(timeout=60.0) as client:
-        # Step 1: register upload to get an upload URL + asset URN
-        r1 = await client.post(
-            f"{LINKEDIN_BASE}/assets?action=registerUpload",
-            headers={**auth_headers, "Content-Type": "application/json"},
-            json={
-                "registerUploadRequest": {
-                    "recipes": ["urn:li:digitalmediaRecipe:feedshare-image"],
-                    "owner": author_urn,
-                    "serviceRelationships": [
-                        {
-                            "relationshipType": "OWNER",
-                            "identifier": "urn:li:userGeneratedContent",
-                        }
-                    ],
-                }
-            },
-        )
-        if r1.status_code != 200:
-            raise RuntimeError(f"LinkedIn register upload error {r1.status_code}: {r1.text[:500]}")
-        upload_value = r1.json()["value"]
-        upload_url: str = upload_value["uploadMechanism"][
-            "com.linkedin.digitalmedia.uploading.MediaUploadHttpRequest"
-        ]["uploadUrl"]
-        asset_urn: str = upload_value["asset"]
-
-        # Step 2: download image from Supabase Storage, upload bytes to LinkedIn
+        # Download from Supabase Storage first: no LinkedIn upload slot is wasted on failure
         _assert_supabase_host(image_url, s.supabase_url)
         img = await client.get(image_url, follow_redirects=False, timeout=30.0)
         if img.status_code != 200:
             raise RuntimeError(f"Failed to download image for LinkedIn: HTTP {img.status_code}")
-        r2 = await client.put(
-            upload_url,
-            content=img.content,
-            headers={"Authorization": f"Bearer {access_token}"},
+        return await linkedin_publish(
+            client, content, img.content, org_id, access_token, s.linkedin_api_version
         )
-        if r2.status_code not in (200, 201):
-            raise RuntimeError(f"LinkedIn image upload error {r2.status_code}: {r2.text[:500]}")
 
-        # Step 3: create the ugcPost with the uploaded asset
-        r3 = await client.post(
-            f"{LINKEDIN_BASE}/ugcPosts",
-            headers={**auth_headers, "Content-Type": "application/json"},
-            json={
-                "author": author_urn,
-                "lifecycleState": "PUBLISHED",
-                "specificContent": {
-                    "com.linkedin.ugc.ShareContent": {
-                        "shareCommentary": {"text": content},
-                        "shareMediaCategory": "IMAGE",
-                        "media": [
-                            {
-                                "status": "READY",
-                                "description": {"text": "Real estate listing"},
-                                "media": asset_urn,
-                                "title": {"text": "Property"},
-                            }
-                        ],
-                    }
-                },
-                "visibility": {"com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC"},
+
+async def linkedin_publish(
+    client: httpx.AsyncClient,
+    content: str,
+    image_bytes: bytes,
+    org_id: str,
+    access_token: str,
+    api_version: str,
+) -> str:
+    """Upload image bytes via /rest/images, then POST /rest/posts as the organization."""
+    author_urn = f"urn:li:organization:{org_id}"
+    headers = {
+        **linkedin_headers(access_token, api_version),
+        "Content-Type": "application/json",
+    }
+
+    # Step 1: initialize the upload to get an upload URL + image URN
+    r1 = await client.post(
+        f"{LINKEDIN_BASE}/images?action=initializeUpload",
+        headers=headers,
+        json={"initializeUploadRequest": {"owner": author_urn}},
+    )
+    if r1.status_code != 200:
+        raise RuntimeError(f"LinkedIn image init error {r1.status_code}: {r1.text[:500]}")
+    upload_value = r1.json()["value"]
+    upload_url: str = upload_value["uploadUrl"]
+    image_urn: str = upload_value["image"]
+
+    # Step 2: upload the image bytes
+    r2 = await client.put(
+        upload_url,
+        content=image_bytes,
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
+    if r2.status_code not in (200, 201):
+        raise RuntimeError(f"LinkedIn image upload error {r2.status_code}: {r2.text[:500]}")
+
+    # Step 3: create the post referencing the uploaded image
+    r3 = await client.post(
+        f"{LINKEDIN_BASE}/posts",
+        headers=headers,
+        json={
+            "author": author_urn,
+            "commentary": _escape_linkedin_commentary(content),
+            "visibility": "PUBLIC",
+            "distribution": {
+                "feedDistribution": "MAIN_FEED",
+                "targetEntities": [],
+                "thirdPartyDistributionChannels": [],
             },
-        )
-        if r3.status_code not in (200, 201):
-            raise RuntimeError(f"LinkedIn ugcPost error {r3.status_code}: {r3.text[:500]}")
-        # LinkedIn returns the post URN in the X-RestLi-Id response header
-        return r3.headers.get("x-restli-id") or r3.json().get("id", "unknown")
+            "content": {"media": {"id": image_urn, "altText": "Real estate listing"}},
+            "lifecycleState": "PUBLISHED",
+            "isReshareDisabledByAuthor": False,
+        },
+    )
+    if r3.status_code not in (200, 201):
+        raise RuntimeError(f"LinkedIn post error {r3.status_code}: {r3.text[:500]}")
+    # LinkedIn returns the post URN (urn:li:share:… / urn:li:ugcPost:…) in x-restli-id
+    return r3.headers.get("x-restli-id") or "unknown"
+
+
+# Characters the Posts API "little text" format treats as markup.  Unescaped, they
+# make LinkedIn truncate the commentary silently (e.g. at the first "(").
+_LINKEDIN_RESERVED = re.compile(r"([\\|{}@\[\]()<>#*_~])")
+_HASHTAG = re.compile(r"(?<!\w)#(\w+)")
+
+
+def _escape_linkedin_commentary(text: str) -> str:
+    r"""Escape reserved characters so the text renders verbatim; keep hashtags linked.
+
+    "#Alicante" becomes LinkedIn's hashtag template {hashtag|\#|Alicante}; every
+    other reserved character is backslash-escaped.
+    """
+    parts: list[str] = []
+    last = 0
+    for m in _HASHTAG.finditer(text):
+        parts.append(_LINKEDIN_RESERVED.sub(r"\\\1", text[last : m.start()]))
+        tag = _LINKEDIN_RESERVED.sub(r"\\\1", m.group(1))
+        parts.append(f"{{hashtag|\\#|{tag}}}")
+        last = m.end()
+    parts.append(_LINKEDIN_RESERVED.sub(r"\\\1", text[last:]))
+    return "".join(parts)
 
 
 # ── Credential helpers ─────────────────────────────────────────────────────────
@@ -312,7 +352,9 @@ def get_configured_platforms(settings) -> list[str]:
         configured.append("facebook")
     if settings.meta_access_token and settings.meta_instagram_account_id:
         configured.append("instagram")
-    if settings.linkedin_access_token and settings.linkedin_organization_id:
+    from tools.linkedin_auth import has_linkedin_credentials
+
+    if has_linkedin_credentials(settings) and settings.linkedin_organization_id:
         configured.append("linkedin")
     return configured
 
@@ -353,7 +395,9 @@ async def post_to_platform(
             page_id=s.meta_facebook_page_id,
         )
     if platform == "linkedin":
+        from tools.linkedin_auth import get_linkedin_access_token
+
         return await live_post_linkedin(
-            content, image_url or "", s.linkedin_organization_id, s.linkedin_access_token
+            content, image_url or "", s.linkedin_organization_id, await get_linkedin_access_token(s)
         )
     raise ValueError(f"Unknown platform: {platform!r}")

@@ -153,10 +153,12 @@ async def _fire_token_expiry_check() -> None:
     """
     from config import get_settings
     from tools.gmail import send_token_expiry_warning
-    from tools.social import TOKEN_EXPIRY_WARN_DAYS, days_until_expiry
+    from tools.social import TOKEN_EXPIRY_WARN_DAYS, days_until_expiry, linkedin_reminder_expiry
 
     settings = get_settings()
-    expiries = {"linkedin": settings.linkedin_token_expiry}
+    # With automatic refresh the access token renews itself; the refresh token's
+    # expiry is then the date someone has to act on.
+    expiries = {"linkedin": linkedin_reminder_expiry(settings)}
 
     for platform, expiry_iso in expiries.items():
         days_left = days_until_expiry(expiry_iso, platform)

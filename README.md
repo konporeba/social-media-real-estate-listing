@@ -137,8 +137,13 @@ curl http://localhost:8000/health
 | `META_ACCESS_TOKEN` | Meta System User token (Facebook + Instagram) |
 | `META_FACEBOOK_PAGE_ID` | Facebook Page ID |
 | `META_INSTAGRAM_ACCOUNT_ID` | Instagram Business Account ID |
-| `LINKEDIN_ACCESS_TOKEN` | LinkedIn OAuth access token |
-| `LINKEDIN_ORGANIZATION_ID` | LinkedIn Organization ID |
+| `LINKEDIN_ACCESS_TOKEN` | LinkedIn OAuth access token from the app with the Community Management API product (scopes `w_organization_social`, `r_organization_social`, `rw_organization_admin`) |
+| `LINKEDIN_ORGANIZATION_ID` | LinkedIn Organization ID (numeric, from the company page admin URL) |
+| `LINKEDIN_TOKEN_EXPIRY` | ISO date the LinkedIn token expires; an email warning goes out 3 days before |
+| `LINKEDIN_CLIENT_ID` / `LINKEDIN_CLIENT_SECRET` | From the LinkedIn app's Auth tab; needed for automatic token refresh |
+| `LINKEDIN_REFRESH_TOKEN` | Refresh token from the token generator; when set (with client ID/secret) access tokens renew automatically |
+| `LINKEDIN_REFRESH_TOKEN_EXPIRY` | ISO date the refresh token expires (365 days from issue); the reminder email uses this when refresh is configured |
+| `LINKEDIN_API_VERSION` | `LinkedIn-Version` header, `YYYYMM` (default `202610`) |
 | `GMAIL_ADDRESS` | Gmail address for error alerts |
 | `GMAIL_APP_PASSWORD` | Gmail app password |
 | `SCHEDULE_DAY_OF_WEEK` | Posting day (default: `thu`) |
@@ -188,7 +193,7 @@ pytest backend/tests/test_schema.py -v
 - The `SUPABASE_SERVICE_ROLE_KEY` bypasses Row Level Security — keep it server-side only
 - All tables have RLS enabled; JWT-scoped policies are enforced via `auth.py`
 - Publishing to live channels requires `PUBLISH_MODE=live`; default is `shadow`
-- Meta tokens use System User (non-expiring); LinkedIn tokens expire and are refreshed automatically
+- Meta tokens use System User (non-expiring); LinkedIn access tokens expire after 60 days; with a refresh token configured they are renewed automatically, and only the refresh token (365 days) needs regenerating — set `LINKEDIN_REFRESH_TOKEN_EXPIRY` for an email reminder
 
 ---
 

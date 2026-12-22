@@ -509,7 +509,7 @@ async def send_token_expiry_warning(platform: str, expiry_iso: str, days_left: i
 
     if expired:
         subject = f"[Action required] {label} token has expired — posts are not publishing"
-        headline = f"The {label} access token expired on {expiry_iso}."
+        headline = f"The {label} token expired on {expiry_iso}."
         consequence = (
             f"{label} posts are failing right now. Publishing will stay broken "
             "until a new token is provided."
@@ -520,7 +520,7 @@ async def send_token_expiry_warning(platform: str, expiry_iso: str, days_left: i
         day_word = "day" if days_left == 1 else "days"
         when = "today" if days_left == 0 else f"in {days_left} {day_word}"
         subject = f"[Action required] {label} token expires {when} ({expiry_iso})"
-        headline = f"The {label} access token expires on {expiry_iso} — {when}."
+        headline = f"The {label} token expires on {expiry_iso} — {when}."
         consequence = (
             f"Once it lapses, {label} posts will stop publishing until a new token is provided."
         )
@@ -531,8 +531,9 @@ async def send_token_expiry_warning(platform: str, expiry_iso: str, days_left: i
         f"Hi {recipient_name},\n\n"
         f"{headline}\n\n"
         f"{consequence}\n\n"
-        f"To fix it, generate a fresh {label} access token and send it over, along with "
-        "its new expiry date. The steps are in the CREDENTIALS_SETUP guide we shared.\n\n"
+        f"To fix it, generate a fresh {label} token (and refresh token, if one is issued) "
+        "and send it over, along with its new expiry date. The steps are in the "
+        "CREDENTIALS_SETUP guide we shared.\n\n"
         f"Platform: {label}\n"
         f"Expiry date: {expiry_iso}\n"
     )
@@ -570,7 +571,8 @@ async def send_token_expiry_warning(platform: str, expiry_iso: str, days_left: i
               {_html.escape(consequence)}
             </p>
             <p style="color:#4a5568;margin:0;font-size:15px;line-height:1.7;">
-              Please generate a fresh {_html.escape(label)} access token and send it over
+              Please generate a fresh {_html.escape(label)} token (and refresh token, if
+              one is issued) and send it over
               together with its new expiry date. The steps are in the
               <strong>CREDENTIALS_SETUP</strong> guide we shared.
             </p>
