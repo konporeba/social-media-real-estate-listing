@@ -47,9 +47,27 @@ def init_langfuse() -> "Langfuse | None":
         client = Langfuse(
             public_key=settings.langfuse_public_key,
             secret_key=settings.langfuse_secret_key,
-            host=settings.langfuse_host or None,
+            base_url=settings.langfuse_host or None,
+            environment=settings.publish_mode,  # keeps shadow runs apart from live ones
         )
         _langfuse = client
         return client
-    except Exception:
+    except Exception as exc:
+        structlog.get_logger().warning("langfuse_init_failed", error=str(exc))
         return None
+
+
+def check_langfuse() -> None:
+    """Log whether Langfuse accepts the keys. Blocking — run it in a thread.
+
+    Tracing stays on after a failure: the network may simply not be up yet.
+    """
+    log = structlog.get_logger()
+    if _langfuse is None:
+        return
+    try:
+        if not _langfuse.auth_check():
+            raise RuntimeError("Langfuse did not accept the keys")
+        log.info("langfuse_connected")
+    except Exception as exc:
+        log.warning("langfuse_check_failed", error=str(exc)[:300])

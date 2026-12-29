@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 
 import httpx
 import structlog
+from tracing import child
 
 from agents.base import BaseAgent
 
@@ -80,23 +81,19 @@ class DiscoveryAgent(BaseAgent):
     """Scrape, deduplicate, and select a fresh property URL — no LLM used."""
 
     async def run(self, **kwargs: Any) -> dict[str, Any]:
+        with child(
+            self.lf_trace, name="discovery", as_type="span", input={"listing_url": LISTING_URL}
+        ) as lf_span:
+            return await self._run(lf_span)
+
+    async def _run(self, lf_span: Any) -> dict[str, Any]:
         bound = self.log.bind(agent="discovery")
-        lf_span = (
-            self.lf_trace.start_observation(
-                name="discovery", as_type="span", input={"listing_url": LISTING_URL}
-            )
-            if self.lf_trace
-            else None
-        )
         await self.emit(self.run_id, "discovery", "discovery_started", {})
 
         candidates = await self._collect_candidates()
         bound.info("candidates_found", count=len(candidates))
 
         if not candidates:
-            if lf_span:
-                lf_span.update(level="ERROR", status_message="No property listings found")
-                lf_span.end()
             raise RuntimeError("No property listings found on dprealestate.es")
 
         await self.emit(self.run_id, "discovery", "candidates_found", {"count": len(candidates)})
@@ -113,9 +110,6 @@ class DiscoveryAgent(BaseAgent):
         )
 
         if not fresh:
-            if lf_span:
-                lf_span.update(level="ERROR", status_message="All candidates already posted")
-                lf_span.end()
             raise RuntimeError(
                 f"No new properties available — all {len(candidates)} candidates already posted"
             )
@@ -141,7 +135,6 @@ class DiscoveryAgent(BaseAgent):
                     "already_posted": len(posted_set),
                 }
             )
-            lf_span.end()
         return {"property_url": selected}
 
     async def _collect_candidates(self) -> list[str]:

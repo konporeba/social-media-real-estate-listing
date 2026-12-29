@@ -5,7 +5,7 @@ pydantic-settings==2.7.0
 pyjwt[crypto]==2.10.1
 slowapi==0.1.9
 structlog==25.1.0
-langfuse>=4.0.0
+langfuse==5.4.0
 apscheduler==3.10.4
 anthropic==0.52.0
 Pillow>=10.0.0
