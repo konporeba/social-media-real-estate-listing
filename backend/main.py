@@ -15,7 +15,7 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, statu
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from log_setup import configure_logging, init_langfuse
+from log_setup import check_langfuse, configure_logging, init_langfuse
 from models import ApproveRunRequest, RetryPublishRequest, StartRunRequest
 from pydantic import BaseModel
 from slowapi import _rate_limit_exceeded_handler
@@ -136,7 +136,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     lf = init_langfuse()
     if lf:
         app.state.langfuse = lf
-        log.info("langfuse_connected")
+        # In the background, so a slow or unreachable Langfuse can't delay startup
+        app.state.langfuse_check = asyncio.create_task(asyncio.to_thread(check_langfuse))
     else:
         log.info("langfuse_disabled")
 

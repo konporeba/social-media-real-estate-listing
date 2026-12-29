@@ -24,6 +24,7 @@ from typing import Any
 
 import structlog
 from budget import check_daily_budget
+from tracing import score_review, start_phase
 
 log = structlog.get_logger()
 
@@ -167,7 +168,7 @@ class Orchestrator:
         self._review_events: dict[str, asyncio.Event] = {}
         self._review_outcomes: dict[str, Any] = {}
         self._review_locks: dict[str, asyncio.Lock] = {}
-        # run_id → Langfuse StatefulTraceClient (None when Langfuse is disabled)
+        # run_id → open Langfuse observation of the phase that is running now
         self._traces: dict[str, Any] = {}
 
     # ── Public API ────────────────────────────────────────────────────────────
@@ -182,26 +183,9 @@ class Orchestrator:
         run_id = await asyncio.to_thread(self._db_create_run, triggered_by, property_url)
         log.info("run_started", run_id=run_id, triggered_by=triggered_by)
 
-        # Open a Langfuse observation (v4 API — no custom trace_id support)
-        from log_setup import get_langfuse
-
-        lf = get_langfuse()
-        if lf:
-            from config import get_settings
-
-            settings = get_settings()
-            trace = lf.start_observation(
-                name="pipeline_run",
-                as_type="span",
-                input={"triggered_by": triggered_by, "property_url": property_url},
-                metadata={
-                    "run_id": run_id,
-                    "triggered_by": triggered_by,
-                    "publish_mode": settings.publish_mode,
-                },
-            )
-            self._traces[run_id] = trace
-
+        self._lf_start_phase(
+            run_id, "write_posts", {"triggered_by": triggered_by, "property_url": property_url}
+        )
         _fire_and_forget(self._run_pipeline(run_id, property_url))
         return run_id
 
@@ -218,6 +202,7 @@ class Orchestrator:
                     raise NotAwaitingReviewError(
                         f"Run {run_id} is not awaiting review (status: {run['status']!r})"
                     )
+                score_review(run_id, True, "Approved by operator")
                 _fire_and_forget(self.approve_and_publish(run_id, approved_posts))
             return
 
@@ -227,13 +212,7 @@ class Orchestrator:
                 raise NotAwaitingReviewError(f"Run {run_id} review gate is no longer active")
             if self._review_outcomes.get(run_id, _OUTCOME_UNSET) is not _OUTCOME_UNSET:
                 raise NotAwaitingReviewError(f"Run {run_id} review has already been submitted")
-            trace = self._traces.get(run_id)
-            if trace:
-                trace.score_trace(
-                    name="human_review",
-                    value=1.0,
-                    comment="Approved by operator",
-                )
+            score_review(run_id, True, "Approved by operator")
             self._review_outcomes[run_id] = approved_posts
             self._review_events[run_id].set()
 
@@ -249,6 +228,7 @@ class Orchestrator:
                         f"Run {run_id} is not awaiting review (status: {run['status']!r})"
                     )
                 await self._transition(run_id, "rejected")
+                score_review(run_id, False, "Rejected by operator")
                 await self._emit(run_id, "orchestrator", "run_rejected", {})
                 log.info("run_rejected_via_recovery", run_id=run_id)
             return
@@ -259,13 +239,7 @@ class Orchestrator:
                 raise NotAwaitingReviewError(f"Run {run_id} review gate is no longer active")
             if self._review_outcomes.get(run_id, _OUTCOME_UNSET) is not _OUTCOME_UNSET:
                 raise NotAwaitingReviewError(f"Run {run_id} review has already been submitted")
-            trace = self._traces.get(run_id)
-            if trace:
-                trace.score_trace(
-                    name="human_review",
-                    value=0.0,
-                    comment="Rejected by operator",
-                )
+            score_review(run_id, False, "Rejected by operator")
             self._review_outcomes[run_id] = None
             self._review_events[run_id].set()
 
@@ -290,6 +264,7 @@ class Orchestrator:
                     posts = await asyncio.to_thread(self._db_load_final_contents, run_id)
                 await asyncio.to_thread(self._db_store_approved, run_id, posts)
                 await self._transition(run_id, "scheduled")
+                score_review(run_id, True, "Approved by operator — scheduled for later publish")
                 await self._emit(run_id, "orchestrator", "run_scheduled", {})
                 log.info("run_scheduled_via_recovery", run_id=run_id)
             return
@@ -303,13 +278,7 @@ class Orchestrator:
             posts = approved_posts
             if posts is None:
                 posts = await asyncio.to_thread(self._db_load_final_contents, run_id)
-            trace = self._traces.get(run_id)
-            if trace:
-                trace.score_trace(
-                    name="human_review",
-                    value=1.0,
-                    comment="Approved by operator — scheduled for later publish",
-                )
+            score_review(run_id, True, "Approved by operator — scheduled for later publish")
             self._review_outcomes[run_id] = _ScheduledOutcome(posts)
             self._review_events[run_id].set()
 
@@ -453,6 +422,9 @@ class Orchestrator:
                 )
             )
 
+            # The wait below can last days; an open observation would be lost on restart
+            self._lf_finalize_trace(run_id, "awaiting_review", {"property_url": property_url})
+
             # ── Human review gate ─────────────────────────────────────────
             review_event = asyncio.Event()
             self._review_events[run_id] = review_event
@@ -466,7 +438,6 @@ class Orchestrator:
                 await self._transition(run_id, "rejected")
                 await self._emit(run_id, "orchestrator", "run_rejected", {})
                 bound.info("run_rejected")
-                self._lf_finalize_trace(run_id, "rejected", {})
                 return
 
             if isinstance(outcome, _ScheduledOutcome):
@@ -474,10 +445,10 @@ class Orchestrator:
                 await self._transition(run_id, "scheduled")
                 await self._emit(run_id, "orchestrator", "run_scheduled", {})
                 bound.info("run_scheduled")
-                self._lf_finalize_trace(run_id, "scheduled", {})
                 return
 
             # ── Store approved content ────────────────────────────────────
+            lf_trace = self._lf_start_phase(run_id, "publish_posts", {"via": "review"})
             await asyncio.to_thread(self._db_store_approved, run_id, outcome)
 
             # ── Publishing ────────────────────────────────────────────────
@@ -550,7 +521,7 @@ class Orchestrator:
             self._review_events.pop(run_id, None)
             self._review_locks.pop(run_id, None)
             self._review_outcomes.pop(run_id, None)
-            self._traces.pop(run_id, None)
+            self._lf_finalize_trace(run_id, "interrupted", {})
 
     async def approve_and_publish(self, run_id: str, approved_posts: dict) -> None:
         """Store approval, transition to publishing, and run the publisher.
@@ -560,6 +531,7 @@ class Orchestrator:
         the Thursday 5 PM job or a manual "Publish Now" override.
         """
         bound = log.bind(run_id=run_id)
+        lf_trace = self._lf_start_phase(run_id, "publish_posts", {"via": "deferred"})
         try:
             run = await asyncio.to_thread(self._db_load_run, run_id)
             property_url = run.get("property_url") or ""
@@ -573,6 +545,7 @@ class Orchestrator:
                 run_id=run_id,
                 emit=self._emit,
                 logger=bound,
+                lf_trace=lf_trace,
             )
             pub_result = await publisher.run(property_url=property_url)
 
@@ -586,6 +559,15 @@ class Orchestrator:
                         {
                             "failed": pub_result.platforms_failed,
                             "not_configured": pub_result.platforms_not_configured,
+                        },
+                    )
+                    self._lf_finalize_trace(
+                        run_id,
+                        "partial",
+                        {
+                            "property_url": property_url,
+                            "succeeded": pub_result.platforms_succeeded,
+                            "failed": pub_result.platforms_failed,
                         },
                     )
                     _fire_and_forget(_alert_partial(run_id, pub_result.platforms_failed))
@@ -602,15 +584,29 @@ class Orchestrator:
                     {"not_configured": pub_result.platforms_not_configured},
                 )
                 bound.info("run_completed_via_recovery")
+                self._lf_finalize_trace(
+                    run_id,
+                    "completed",
+                    {
+                        "property_url": property_url,
+                        "platforms": pub_result.effective_successes,
+                        "not_configured": pub_result.platforms_not_configured,
+                    },
+                )
         except asyncio.CancelledError:
             pass
         except Exception as exc:
             bound.error("recovery_pipeline_error", error=str(exc))
             await self._fail(run_id, str(exc)[:500])
+        finally:
+            self._lf_finalize_trace(run_id, "interrupted", {})
 
     async def _retry_pipeline(self, run_id: str, platforms: list[str]) -> None:
         """Background retry: re-runs publisher for specified platforms only."""
         bound = log.bind(run_id=run_id)
+        lf_trace = self._lf_start_phase(
+            run_id, "publish_posts", {"via": "retry", "platforms": platforms}
+        )
         try:
             run = await asyncio.to_thread(self._db_load_run, run_id)
             property_url = run.get("property_url") or ""
@@ -622,6 +618,7 @@ class Orchestrator:
                 run_id=run_id,
                 emit=self._emit,
                 logger=log.bind(run_id=run_id),
+                lf_trace=lf_trace,
             )
             await publisher.run(
                 property_url=property_url,
@@ -639,22 +636,29 @@ class Orchestrator:
             # Platforms the reviewer left out must not hold the run at 'partial'.
             expected = set(get_configured_platforms(_get_settings())) & set(approved)
 
+            outcome = {"succeeded": sorted(succeeded)}
             if expected and expected <= succeeded:
                 await self._transition(run_id, "completed")
                 await asyncio.to_thread(self._db_clear_error, run_id)
                 await self._emit(run_id, "orchestrator", "run_completed", {"via": "retry"})
                 bound.info("retry_completed_fully")
+                self._lf_finalize_trace(run_id, "completed", outcome)
             elif succeeded and current_status == "failed":
                 await self._transition(run_id, "partial")
                 await asyncio.to_thread(self._db_clear_error, run_id)
                 bound.info("retry_partial", succeeded=sorted(succeeded))
+                self._lf_finalize_trace(run_id, "partial", outcome)
             else:
                 bound.warning("retry_no_improvement", succeeded=sorted(succeeded))
+                self._lf_finalize_trace(run_id, "failed", outcome)
 
         except asyncio.CancelledError:
             pass
         except Exception as exc:
             bound.error("retry_pipeline_error", error=str(exc))
+            self._lf_finalize_trace(run_id, "failed", {"error": str(exc)[:500]})
+        finally:
+            self._lf_finalize_trace(run_id, "interrupted", {})
 
     # ── State helpers ─────────────────────────────────────────────────────────
 
@@ -704,15 +708,22 @@ class Orchestrator:
         except Exception as fail_exc:
             log.error("_fail_handler_error", run_id=run_id, error=str(fail_exc))
 
+    def _lf_start_phase(self, run_id: str, name: str, phase_input: dict) -> Any:
+        """Open the Langfuse observation for the next phase of a run."""
+        phase = start_phase(run_id, name, input=phase_input, metadata={"run_id": run_id})
+        if phase is not None:
+            self._traces[run_id] = phase
+        return phase
+
     def _lf_finalize_trace(self, run_id: str, status: str, output: dict) -> None:
-        """Update the Langfuse observation with final status and output, then end it."""
+        """End the open phase with its status and output. No-op when none is open."""
         trace = self._traces.pop(run_id, None)
         if trace is None:
             return
         output["status"] = status
         trace.update(
             output=output,
-            level="ERROR" if status == "failed" else "DEFAULT",
+            level={"failed": "ERROR", "interrupted": "WARNING"}.get(status, "DEFAULT"),
         )
         trace.end()
 

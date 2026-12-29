@@ -8,6 +8,7 @@ from typing import Any
 
 import structlog
 from models import PropertyData
+from tracing import child
 
 from agents.base import BaseAgent
 
@@ -75,19 +76,28 @@ class ContentAgent(BaseAgent):
         **kwargs: Any,
     ) -> dict[str, Any]:
         is_regen = existing_data is not None
-        bound = self.log.bind(agent="content")
         attempt = kwargs.get("attempt", 0)
-
-        # Open a Langfuse span for the full content-agent run (initial or regen)
-        lf_span = (
-            self.lf_trace.start_observation(
-                name="content_regeneration" if is_regen else "content_generation",
-                as_type="span",
-                input={"url": property_url, "is_regen": is_regen, "attempt": attempt},
+        with child(
+            self.lf_trace,
+            name="content_regeneration" if is_regen else "content_generation",
+            as_type="span",
+            input={"url": property_url, "is_regen": is_regen, "attempt": attempt},
+        ) as lf_span:
+            return await self._run(
+                property_url, existing_data, image_url, validation_feedback, attempt, lf_span
             )
-            if self.lf_trace
-            else None
-        )
+
+    async def _run(
+        self,
+        property_url: str,
+        existing_data: PropertyData | None,
+        image_url: str | None,
+        validation_feedback: dict[str, list[str]] | None,
+        attempt: int,
+        lf_span: Any,
+    ) -> dict[str, Any]:
+        is_regen = existing_data is not None
+        bound = self.log.bind(agent="content")
 
         await self.emit(
             self.run_id,
@@ -197,7 +207,6 @@ class ContentAgent(BaseAgent):
                     "latency_ms": usage.get("latency_ms"),
                 }
             )
-            lf_span.end()
 
         return {"image_url": image_url, "drafts": drafts, "property_data": data}
 

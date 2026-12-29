@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import structlog
+from tracing import child
 
 from agents.base import BaseAgent
 
@@ -73,21 +74,22 @@ class PublisherAgent(BaseAgent):
         if platforms_to_attempt is None:
             platforms_to_attempt = list(PLATFORMS)
 
-        bound = self.log.bind(agent="publishing")
-
         from config import get_settings
 
         settings = get_settings()
 
-        lf_span = (
-            self.lf_trace.start_observation(
-                name="publishing",
-                as_type="span",
-                input={"platforms": platforms_to_attempt, "mode": settings.publish_mode},
-            )
-            if self.lf_trace
-            else None
-        )
+        with child(
+            self.lf_trace,
+            name="publishing",
+            as_type="span",
+            input={"platforms": platforms_to_attempt, "mode": settings.publish_mode},
+        ) as lf_span:
+            return await self._run(property_url, platforms_to_attempt, settings, lf_span)
+
+    async def _run(
+        self, property_url: str, platforms_to_attempt: list[str], settings: Any, lf_span: Any
+    ) -> PublishResult:
+        bound = self.log.bind(agent="publishing")
 
         await self.emit(
             self.run_id,
@@ -237,7 +239,6 @@ class PublisherAgent(BaseAgent):
                 },
                 level="ERROR" if not result.effective_successes else "DEFAULT",
             )
-            lf_span.end()
         return result
 
     # ── Sync DB helpers (called via asyncio.to_thread) ─────────────────────────

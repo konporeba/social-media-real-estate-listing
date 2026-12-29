@@ -9,6 +9,7 @@ from typing import Any
 
 import structlog
 from models import PropertyData
+from tracing import child
 
 from agents.base import BaseAgent
 
@@ -141,21 +142,23 @@ class ValidationAgent(BaseAgent):
         drafts: dict[str, str],
         **kwargs: Any,
     ) -> ValidationResult:
+        with child(
+            self.lf_trace,
+            name="validation",
+            as_type="span",
+            input={
+                "platforms": list(drafts.keys()),
+                "draft_lengths": {p: len(c) for p, c in drafts.items()},
+                "property_url": property_data.url,
+                "price": property_data.price,
+            },
+        ) as lf_span:
+            return await self._run(property_data, drafts, lf_span)
+
+    async def _run(
+        self, property_data: PropertyData, drafts: dict[str, str], lf_span: Any
+    ) -> ValidationResult:
         bound = self.log.bind(agent="validation")
-        lf_span = (
-            self.lf_trace.start_observation(
-                name="validation",
-                as_type="span",
-                input={
-                    "platforms": list(drafts.keys()),
-                    "draft_lengths": {p: len(c) for p, c in drafts.items()},
-                    "property_url": property_data.url,
-                    "price": property_data.price,
-                },
-            )
-            if self.lf_trace
-            else None
-        )
         await self.emit(self.run_id, "validation", "validation_started", {})
 
         regenerate_errors: dict[str, list[str]] = {}
@@ -201,7 +204,6 @@ class ValidationAgent(BaseAgent):
                 },
                 level="DEFAULT" if passed else "WARNING",
             )
-            lf_span.end()
 
         return ValidationResult(
             passed=passed,
