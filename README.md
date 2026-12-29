@@ -46,7 +46,7 @@ Is the price right? Is the link there? Is the length within limits? These checks
 
 ### 🧑‍⚖️ Nothing goes out without a yes
 
-Edit any post, or reject the lot. You can do it on your phone, or approve straight from the email with one click. [More](docs/how-it-works.md#4-review)
+Edit any post, leave out a platform, or reject the lot. You can do it on your phone, or approve straight from the email with one click. [More](docs/how-it-works.md#4-review)
 
 <div align="center">
 

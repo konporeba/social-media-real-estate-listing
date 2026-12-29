@@ -40,6 +40,7 @@ class PublishResult:
     platforms_failed: list[str] = field(default_factory=list)
     platforms_skipped: list[str] = field(default_factory=list)  # idempotency hit
     platforms_not_configured: list[str] = field(default_factory=list)  # missing credentials
+    platforms_left_out: list[str] = field(default_factory=list)  # reviewer did not approve it
 
     @property
     def effective_successes(self) -> list[str]:
@@ -57,6 +58,10 @@ class PublisherAgent(BaseAgent):
     Reads final_content and image_url directly from draft_posts in the DB,
     so it works identically for initial publish and retry-publish without
     needing in-memory state.
+
+    Only drafts with approved_at set are ever posted. Callers may ask for every
+    platform (the pipeline and the dashboard's Retry button both do); one the
+    reviewer left out is reported as left out, not as failed.
     """
 
     async def run(
@@ -106,6 +111,19 @@ class PublisherAgent(BaseAgent):
                     {"platform": platform, "reason": "already_succeeded"},
                 )
                 result.platforms_skipped.append(platform)
+                continue
+
+            # ── Approval check ────────────────────────────────────────────────
+            draft = drafts.get(platform)
+            if draft is not None and not draft.get("approved_at"):
+                bound.info("platform_left_out", platform=platform)
+                await self.emit(
+                    self.run_id,
+                    "publishing",
+                    "platform_left_out",
+                    {"platform": platform},
+                )
+                result.platforms_left_out.append(platform)
                 continue
 
             # ── Credential check ──────────────────────────────────────────────
@@ -206,6 +224,7 @@ class PublisherAgent(BaseAgent):
                 "failed": result.platforms_failed,
                 "skipped": result.platforms_skipped,
                 "not_configured": result.platforms_not_configured,
+                "left_out": result.platforms_left_out,
             },
         )
         if lf_span:
@@ -224,13 +243,13 @@ class PublisherAgent(BaseAgent):
     # ── Sync DB helpers (called via asyncio.to_thread) ─────────────────────────
 
     def _load_drafts(self, platforms: list[str]) -> dict[str, dict]:
-        """Returns {platform: {final_content, image_url}} for the given platforms."""
+        """Returns {platform: {final_content, image_url, approved_at}} for the given platforms."""
         from db.client import get_client
 
         result = (
             get_client()
             .table("draft_posts")
-            .select("platform, final_content, image_url")
+            .select("platform, final_content, image_url, approved_at")
             .eq("run_id", self.run_id)
             .in_("platform", platforms)
             .execute()
