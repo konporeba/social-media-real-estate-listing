@@ -69,7 +69,7 @@ Validation loops up to `MAX_REGEN = 2` times before proceeding to review regardl
 ### Agent layer (`backend/agents/`)
 All agents extend `BaseAgent` (`base.py`), which provides `run_id`, `emit` (SSE broadcast + DB persist), `log`, and `lf_trace` (Langfuse, optional).
 
-Tracing helpers live in `backend/tracing.py`. Each run is one Langfuse trace whose ID is derived from `run_id`, with one top-level observation per phase (`write_posts`, `publish_posts`). Observations are only sent once they end, so never keep one open across the human-review wait. In agents, open spans with `with child(self.lf_trace, ...)` so they also end when an exception escapes.
+Tracing helpers live in `backend/tracing.py`. Each run is one Langfuse trace whose ID is derived from `run_id`, with one top-level observation per phase (`write_posts`, `publish_posts`). Observations are only sent once they end, so never keep one open across the human-review wait. In agents, open spans with `with child(self.lf_trace, ...)` so they also end when an exception escapes. Scores on the trace: `passed_first_try`, `human_review`, and `edit_distance_<platform>` (share of words the reviewer changed, 0 to 1).
 
 | Agent | Key responsibility |
 |---|---|

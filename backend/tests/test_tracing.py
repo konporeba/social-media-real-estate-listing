@@ -21,7 +21,7 @@ from models import PropertyData
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from test_platform_choice import ALL, RUN, World, settle, world  # noqa: F401
-from tracing import child, trace_id_for
+from tracing import child, trace_id_for, word_edits
 
 APPROVED = {p: f"approved {p}" for p in ALL}
 DRAFTS = {p: f"draft {p}" for p in ALL}
@@ -52,8 +52,20 @@ class Sent:
         return {**found, "trace_id": format(span.context.trace_id, "032x")}
 
     @property
-    def scores(self) -> list[dict[str, Any]]:
+    def all_scores(self) -> list[dict[str, Any]]:
         return [c.kwargs for c in self.client.create_score.call_args_list]
+
+    @property
+    def scores(self) -> list[dict[str, Any]]:
+        """Only the reviewer's decisions."""
+        return [s for s in self.all_scores if s["name"] == "human_review"]
+
+    @property
+    def latest(self) -> dict[str, float]:
+        """What Langfuse ends up showing: the last value sent under each score ID."""
+        by_id = {s["score_id"]: s for s in self.all_scores}
+        assert {s["trace_id"] for s in by_id.values()} <= {trace_id_for(RUN)}
+        return {s["name"]: s["value"] for s in by_id.values()}
 
 
 @pytest.fixture
@@ -277,6 +289,77 @@ async def test_unusable_claude_answer_still_shows_its_tokens(
     call = sent.one("claude_generate_posts")
     assert call["level"] == "ERROR"
     assert json.loads(call["usage_details"])["output"] == 1200
+
+
+# ── Quality scores ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_errors", [[], ["price missing"]])
+async def test_first_try_is_scored_once(
+    world: World,  # noqa: F811
+    sent: Sent,
+    claude: FakeClaude,
+    first_errors: list[str],
+) -> None:
+    # Three platforms per validation: the first round may fail, the rewrite passes
+    rounds = iter([(first_errors, [])] * 3 + [([], [])] * 3)
+    with (
+        patch("agents.validation._validate_post", lambda *_: next(rounds)),
+        patch.object(ContentAgent, "_load_existing_ig_image_url", lambda *_: None),
+        patch("agents.validation.ValidationAgent._save_validation_errors", lambda *_: None),
+    ):
+        orch = await start_and_reach_review(world)
+    await orch.reject(RUN)
+    await settle()
+
+    (score,) = [s for s in sent.all_scores if s["name"] == "passed_first_try"]
+    assert score["value"] == (0.0 if first_errors else 1.0)
+    assert score["data_type"] == "BOOLEAN"
+    assert ("price missing" in score["comment"]) == bool(first_errors)
+    assert not [n for n in sent.latest if n.startswith("edit_distance")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after_restart", [False, True])
+@pytest.mark.parametrize("action", ["resume", "schedule_for_later"])
+async def test_edits_are_scored_on_every_approval_path(
+    world: World,  # noqa: F811
+    sent: Sent,
+    claude: FakeClaude,
+    action: str,
+    after_restart: bool,
+) -> None:
+    orch = world.orchestrator() if after_restart else await start_and_reach_review(world)
+    # The drafts in the database read "generated <platform>"
+    posts = {"facebook": "generated facebook", "instagram": "", "linkedin": "my linkedin"}
+    await getattr(orch, action)(RUN, posts)
+    await settle()
+    if action == "schedule_for_later":
+        await world.orchestrator().publish_scheduled_run(RUN)
+        await settle()
+
+    assert world.db.status == "completed"
+    edits = {n: v for n, v in sent.latest.items() if n.startswith("edit_distance")}
+    assert edits == {"edit_distance_facebook": 0.0, "edit_distance_linkedin": 0.5}
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        ("a b c", "a b c", (0, 3)),
+        ("a b c", "a\n\nb  c", (0, 3)),
+        ("a b c", "a x c", (1, 3)),
+        ("a b c", "a b c d", (1, 4)),
+        ("a b c", "b c", (1, 3)),
+        ("a b", "x y z", (3, 3)),
+        ("", "", (0, 0)),
+        ("", "a", (1, 1)),
+    ],
+)
+def test_word_edits(before: str, after: str, expected: tuple[int, int]) -> None:
+    assert word_edits(before, after) == expected
+    assert word_edits(after, before) == expected
 
 
 # ── Langfuse off or unreachable ────────────────────────────────────────────────

@@ -64,22 +64,64 @@ def child(parent: Any, **kwargs: Any) -> Iterator[Any]:
         observation.end()
 
 
-def score_review(run_id: str, approved: bool, comment: str) -> None:
-    """Attach the reviewer's decision to the run's trace.
-
-    The fixed score_id means a later decision replaces an earlier one, for example
-    when a scheduled run is cancelled and then rejected.
-    """
+def _score(run_id: str, name: str, value: float, comment: str, data_type: str = "NUMERIC") -> None:
+    """Attach a score to the run's trace. Scoring the same name again replaces it."""
     lf = get_langfuse()
     if lf is None:
         return
     try:
         lf.create_score(
             trace_id=trace_id_for(run_id),
-            score_id=f"{run_id}-human_review",
-            name="human_review",
-            value=1.0 if approved else 0.0,
+            score_id=f"{run_id}-{name}",
+            name=name,
+            value=value,
+            data_type=data_type,
             comment=comment,
         )
     except Exception as exc:
-        log.warning("langfuse_score_failed", run_id=run_id, error=str(exc))
+        log.warning("langfuse_score_failed", run_id=run_id, name=name, error=str(exc))
+
+
+def score_review(run_id: str, approved: bool, comment: str) -> None:
+    """The reviewer's decision. A later one replaces it, e.g. after a cancelled schedule."""
+    _score(run_id, "human_review", 1.0 if approved else 0.0, comment)
+
+
+def score_first_try(run_id: str, passed: bool, errors: dict[str, list[str]]) -> None:
+    """Whether the first drafts passed validation without a rewrite."""
+    problems = "; ".join(f"{p}: {', '.join(errs)}" for p, errs in errors.items() if errs)
+    _score(
+        run_id,
+        "passed_first_try",
+        1.0 if passed else 0.0,
+        problems[:500] or "No validation errors",
+        data_type="BOOLEAN",
+    )
+
+
+def score_edit(run_id: str, platform: str, generated: str, approved: str) -> None:
+    """How much the reviewer changed a post: 0 = nothing, 1 = every word."""
+    changed, total = word_edits(generated, approved)
+    _score(
+        run_id,
+        f"edit_distance_{platform}",
+        round(changed / total, 3) if total else 0.0,
+        f"{changed} word edits, longer version has {total} words",
+    )
+
+
+def word_edits(before: str, after: str) -> tuple[int, int]:
+    """Fewest word insertions, removals and swaps between two texts, and the longer length.
+
+    Spacing and line breaks are ignored.
+    """
+    a, b = before.split(), after.split()
+    row = list(range(len(b) + 1))
+    for i, word in enumerate(a, 1):
+        previous, row[0] = row[0], i
+        for j, other in enumerate(b, 1):
+            previous, row[j] = (
+                row[j],
+                min(row[j] + 1, row[j - 1] + 1, previous + (word != other)),
+            )
+    return row[-1], max(len(a), len(b))
