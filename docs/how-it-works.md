@@ -56,12 +56,10 @@ In the dashboard you can:
 | Action                 | What it does                                                       |
 | ---------------------- | ------------------------------------------------------------------ |
 | **Edit**               | Change the text of any post, next to a preview                     |
+| **Included**           | Untick it to leave a platform out of this run                      |
 | **Approve & Schedule** | Publish on Thursday at 17:00. You can still cancel or publish now  |
 | **Approve & Publish**  | Publish right away                                                 |
 | **Reject**             | Close the run without posting                                      |
-
-> [!WARNING]
-> Each post also has an **Included** tick for leaving a platform out. Do not rely on it yet: an unticked platform is still published. To keep a post from going out, reject the run.
 
 The button in the email approves the posts as they are and schedules them for Thursday.
 
@@ -77,7 +75,7 @@ Posts go to the Facebook Page, the Instagram business account and the LinkedIn c
 | **Partial**   | Some went out. The rest can be retried                       |
 | **Failed**    | None went out. Can be retried                                |
 
-Before each post, the agent checks whether that platform already has one from this run. If so, it is skipped, so a retry does not post twice. A platform without credentials is skipped as well.
+Before each post, the agent checks whether that platform already has one from this run. If so, it is skipped, so a retry does not post twice. A platform without credentials, or one you left out, is not posted to either, not even on a retry.
 
 In **shadow mode** all of this runs, but the last call to the platform is not made.
 

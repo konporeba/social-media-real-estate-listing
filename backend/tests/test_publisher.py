@@ -31,7 +31,12 @@ def make_agent(run_id: str = "run-abc-123") -> tuple[PublisherAgent, list[tuple]
 def draft_row(
     platform: str, content: str = "post content", image: str | None = "https://img"
 ) -> dict:
-    return {"platform": platform, "final_content": content, "image_url": image}
+    return {
+        "platform": platform,
+        "final_content": content,
+        "image_url": image,
+        "approved_at": "2026-01-01T00:00:00+00:00",
+    }
 
 
 # ── Tests for _check_succeeded ─────────────────────────────────────────────────

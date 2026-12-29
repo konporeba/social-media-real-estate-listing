@@ -322,7 +322,7 @@ class Orchestrator:
                 raise NotScheduledError(
                     f"Run {run_id} is not scheduled (status: {run['status']!r})"
                 )
-            approved_posts = await asyncio.to_thread(self._db_load_final_contents, run_id)
+            approved_posts = await asyncio.to_thread(self._db_load_approved_contents, run_id)
             _fire_and_forget(self.approve_and_publish(run_id, approved_posts))
 
     async def cancel_schedule(self, run_id: str) -> None:
@@ -628,25 +628,28 @@ class Orchestrator:
                 platforms_to_attempt=platforms,
             )
 
-            # Count distinct platforms with a succeeded attempt after the retry
-            total_succeeded = await asyncio.to_thread(self._db_count_succeeded_platforms, run_id)
+            # Platforms with a succeeded attempt after the retry
+            succeeded = await asyncio.to_thread(self._db_load_succeeded_platforms, run_id)
+            approved = await asyncio.to_thread(self._db_load_approved_contents, run_id)
 
             from config import get_settings as _get_settings
             from tools.social import get_configured_platforms
 
-            configured_count = len(get_configured_platforms(_get_settings()))
+            # Done = everything that was approved and can be posted has been posted.
+            # Platforms the reviewer left out must not hold the run at 'partial'.
+            expected = set(get_configured_platforms(_get_settings())) & set(approved)
 
-            if configured_count > 0 and total_succeeded >= configured_count:
+            if expected and expected <= succeeded:
                 await self._transition(run_id, "completed")
                 await asyncio.to_thread(self._db_clear_error, run_id)
                 await self._emit(run_id, "orchestrator", "run_completed", {"via": "retry"})
                 bound.info("retry_completed_fully")
-            elif total_succeeded > 0 and current_status == "failed":
+            elif succeeded and current_status == "failed":
                 await self._transition(run_id, "partial")
                 await asyncio.to_thread(self._db_clear_error, run_id)
-                bound.info("retry_partial", succeeded=total_succeeded)
+                bound.info("retry_partial", succeeded=sorted(succeeded))
             else:
-                bound.warning("retry_no_improvement", total_succeeded=total_succeeded)
+                bound.warning("retry_no_improvement", succeeded=sorted(succeeded))
 
         except asyncio.CancelledError:
             pass
@@ -829,13 +832,31 @@ class Orchestrator:
             if d.get("edited_content") or d.get("generated_content")
         }
 
+    def _db_load_approved_contents(self, run_id: str) -> dict[str, str]:
+        """Final content of the platforms the reviewer approved (approved_at set)."""
+        from db.client import get_client
+
+        drafts = (
+            get_client()
+            .table("draft_posts")
+            .select("platform, final_content, approved_at")
+            .eq("run_id", run_id)
+            .execute()
+            .data
+        )
+        return {
+            d["platform"]: d["final_content"]
+            for d in drafts
+            if d.get("approved_at") and d.get("final_content")
+        }
+
     def _db_clear_error(self, run_id: str) -> None:
         from db.client import get_client
 
         get_client().table("runs").update({"error_message": None}).eq("id", run_id).execute()
 
-    def _db_count_succeeded_platforms(self, run_id: str) -> int:
-        """Count distinct platforms that have a succeeded publish_attempt for this run."""
+    def _db_load_succeeded_platforms(self, run_id: str) -> set[str]:
+        """Platforms that have a succeeded publish_attempt for this run."""
         from db.client import get_client
 
         result = (
@@ -846,14 +867,28 @@ class Orchestrator:
             .eq("status", "succeeded")
             .execute()
         )
-        return len({row["platform"] for row in result.data})
+        return {row["platform"] for row in result.data}
 
     def _db_store_approved(self, run_id: str, approved_posts: dict) -> None:
-        """Upsert draft_posts with the human-approved content."""
+        """Upsert draft_posts with the human-approved content.
+
+        approved_at is the durable record of the reviewer's choice: the publisher
+        posts only drafts that have it. Platforms left out (missing or empty here)
+        get it cleared first, so a choice made before a cancelled schedule does not
+        linger.
+        """
         from db.client import get_client
+
+        from agents.publisher import PLATFORMS
 
         now = datetime.now(UTC).isoformat()
         client = get_client()
+
+        left_out = [p for p in PLATFORMS if not approved_posts.get(p)]
+        if left_out:
+            client.table("draft_posts").update({"approved_at": None}).eq("run_id", run_id).in_(
+                "platform", left_out
+            ).execute()
 
         for platform, content in approved_posts.items():
             if not content:

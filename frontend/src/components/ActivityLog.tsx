@@ -25,7 +25,7 @@ const STAGE_EVENT_TYPES: Record<string, string[]> = {
   discover: ['run_started', 'property_selected', 'property_discovered', 'property_not_found'],
   generate: ['content_generating', 'content_generated', 'content_validating', 'content_validated', 'content_invalid', 'content_regenerating', 'draft_saved'],
   review:   ['awaiting_human_review', 'review_email_sent', 'run_rejected', 'run_scheduled', 'schedule_cancelled'],
-  publish:  ['publishing_started', 'platform_posted', 'platform_failed', 'platform_not_configured', 'platform_skipped', 'posted_link_saved', 'publishing_done'],
+  publish:  ['publishing_started', 'platform_posted', 'platform_failed', 'platform_not_configured', 'platform_skipped', 'platform_left_out', 'posted_link_saved', 'publishing_done'],
   done:     ['run_completed', 'run_failed', 'run_partial'],
 };
 
@@ -143,6 +143,10 @@ const EVENT_INFO: Record<string, EventConfig> = {
     label:  'Platform already posted',
     detail: (p) => `${platformLabel(p)} was skipped — a successful post already exists from a previous attempt on this run.`,
   },
+  platform_left_out: {
+    label:  'Platform left out',
+    detail: (p) => `${platformLabel(p)} was left out by the reviewer, so nothing was posted there.`,
+  },
   posted_link_saved: {
     label:  'Posted link recorded',
     detail: (p) => {
@@ -162,6 +166,7 @@ const EVENT_INFO: Record<string, EventConfig> = {
       if ((p.failed    as string[] | undefined)?.length)       parts.push(`Failed: ${failed}`);
       if ((p.skipped   as string[] | undefined)?.length)       parts.push(`Already posted: ${skipped}`);
       if ((p.not_configured as string[] | undefined)?.length)  parts.push(`Not configured: ${none}`);
+      if ((p.left_out  as string[] | undefined)?.length)       parts.push(`Left out: ${platformList(p.left_out)}`);
       return parts.length ? parts.join(' · ') : 'Publishing session finished.';
     },
   },
