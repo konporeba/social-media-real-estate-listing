@@ -156,7 +156,7 @@ async def test_running_pipeline_leaves_platform_out(
         return_value={"property_data": MagicMock(title="T"), "image_url": None, "drafts": {}}
     )
     validation = MagicMock()
-    validation.return_value.run = AsyncMock(return_value=SimpleNamespace(passed=True))
+    validation.return_value.run = AsyncMock(return_value=SimpleNamespace(passed=True, errors={}))
 
     orch = world.orchestrator()
     with (

@@ -24,7 +24,7 @@ from typing import Any
 
 import structlog
 from budget import check_daily_budget
-from tracing import score_review, start_phase
+from tracing import score_edit, score_first_try, score_review, start_phase
 
 log = structlog.get_logger()
 
@@ -372,6 +372,8 @@ class Orchestrator:
                     lf_trace=lf_trace,
                 )
                 v_result = await validator.run(property_data=property_data, drafts=drafts)
+                if attempt == 0:
+                    score_first_try(run_id, v_result.passed, v_result.errors)
 
                 if v_result.passed:
                     break
@@ -906,7 +908,7 @@ class Orchestrator:
                 continue
             existing = (
                 client.table("draft_posts")
-                .select("id")
+                .select("id, generated_content")
                 .eq("run_id", run_id)
                 .eq("platform", platform)
                 .limit(1)
@@ -916,6 +918,8 @@ class Orchestrator:
                 client.table("draft_posts").update(
                     {"edited_content": content, "approved_at": now}
                 ).eq("id", existing.data[0]["id"]).execute()
+                # generated_content is never overwritten, so this compares with the AI's draft
+                score_edit(run_id, platform, existing.data[0]["generated_content"], content)
             else:
                 # Stub run: no Content Agent draft exists yet — insert directly
                 client.table("draft_posts").insert(
