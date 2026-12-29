@@ -315,8 +315,8 @@ async def send_review_ready(
     title = property_title or "Property Listing"
 
     approve_url = ""
-    if base_url and s.email_approval_secret:
-        token = build_approval_token(run_id, s.email_approval_secret)
+    if base_url and s.approval_secret:
+        token = build_approval_token(run_id, s.approval_secret)
         approve_url = f"{base_url}/approve?run_id={run_id}&token={token}"
 
     html_body = _build_review_ready_html(
@@ -380,8 +380,8 @@ async def send_reminder_email(run_id: str, property_title: str | None) -> None:
     title = property_title or "Property Listing"
 
     approve_url = ""
-    if base_url and s.email_approval_secret:
-        token = build_approval_token(run_id, s.email_approval_secret)
+    if base_url and s.approval_secret:
+        token = build_approval_token(run_id, s.approval_secret)
         approve_url = f"{base_url}/approve?run_id={run_id}&token={token}"
 
     subject = f"[Reminder] Posts still awaiting approval — {title[:60]}"

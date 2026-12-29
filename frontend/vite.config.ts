@@ -11,6 +11,8 @@ export default defineConfig({
         changeOrigin: false,
       },
       '/health': 'http://localhost:8000',
+      '/auth': 'http://localhost:8000',
+      '/mode': 'http://localhost:8000',
     },
   },
   build: {

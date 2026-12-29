@@ -2,6 +2,8 @@ from functools import lru_cache
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+MIN_APPROVAL_SECRET_LENGTH = 32
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
@@ -30,7 +32,8 @@ class Settings(BaseSettings):
 
     # Email approval token secret — HMAC-SHA256 key for one-click email approval links.
     # Generate with: python -c "import secrets; print(secrets.token_hex(32))"
-    # Leave blank to disable email approval buttons.
+    # Leave blank to disable email approval buttons. Values shorter than
+    # MIN_APPROVAL_SECRET_LENGTH are treated as blank — read approval_secret, not this.
     email_approval_secret: str = ""
 
     # Meta (Facebook + Instagram) — use System User long-lived token
@@ -82,6 +85,16 @@ class Settings(BaseSettings):
     session_secret: str = ""
     admin_pin_hash: str = ""
     reviewer_pin_hash: str = ""
+
+    @property
+    def approval_secret(self) -> str:
+        """Key for email approval links, or "" when unset or too short to be safe.
+
+        GET /approve has no other authentication, so a guessable key would let
+        anyone who knows a run id approve it.
+        """
+        secret = self.email_approval_secret
+        return secret if len(secret) >= MIN_APPROVAL_SECRET_LENGTH else ""
 
     @property
     def cors_origins_list(self) -> list[str]:
