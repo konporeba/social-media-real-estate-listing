@@ -48,9 +48,7 @@ ADMIN_PIN_HASH='...'
 
 Keep the single quotes around the PIN hash. It contains `$` signs, which Docker Compose would otherwise try to replace.
 
-**5. Change `EMAIL_APPROVAL_SECRET`.** Leave it empty, or use a second long random value. The example file holds a placeholder that is easy to guess.
-
-**6. Start it.**
+**5. Start it.**
 
 ```bash
 docker compose up --build
@@ -74,7 +72,7 @@ Everything lives in `.env`. The full list, with comments, is in [`.env.example`]
 | `ADMIN_PIN_HASH`, `REVIEWER_PIN_HASH`  | The two PINs, as hashes                                       |
 | `FRONTEND_URL`                         | Your dashboard's address, used for the links in emails        |
 
-The Wednesday and Thursday times are set in [`scheduler.py`](../backend/scheduler.py). `SCHEDULE_DAY_OF_WEEK` and `SCHEDULE_HOUR` are still in the example file, but nothing reads them.
+The Wednesday and Thursday times are set in [`scheduler.py`](../backend/scheduler.py).
 
 ### Emails
 
@@ -82,7 +80,7 @@ The Wednesday and Thursday times are set in [`scheduler.py`](../backend/schedule
 | -------------------------------------- | ------------------------------------------------------------- |
 | `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD`  | The account that sends the emails. Empty means no emails      |
 | `RECIPIENT_NAME`, `RECIPIENT_EMAIL`    | Who reviews the posts                                         |
-| `EMAIL_APPROVAL_SECRET`                | Protects the approve button in emails. Empty hides the button |
+| `EMAIL_APPROVAL_SECRET`                | Protects the approve button in emails. At least 32 characters; empty hides the button |
 
 ### Facebook and Instagram
 
@@ -137,9 +135,9 @@ At the end it prints the steps for giving the dashboard its own web address thro
 | Run the dashboard tests   | `cd frontend && npm test`                           |
 
 - The backend tests need `pip install -r backend/requirements.txt`. The database tests are skipped unless `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` are set. Use a test project for those, because they write to it.
-- `npm run dev` does not pass sign-in requests on to the backend yet. To use the whole app, open <http://localhost:8000>.
+- `npm run dev` opens the dashboard on <http://localhost:5173> and passes its requests on to the backend on port 8000, so start that first.
 
-Every push is checked by [CI](../.github/workflows/ci.yml): code style, both Docker builds, and whether the app starts.
+Every push is checked by [CI](../.github/workflows/ci.yml): code style, tests, both Docker builds, and whether the app starts.
 
 ## Keeping it safe
 

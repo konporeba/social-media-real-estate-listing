@@ -37,8 +37,11 @@ const mockRun: RunDetail = {
   ],
 };
 
+const { approve, schedule } = vi.hoisted(() => ({ approve: vi.fn(), schedule: vi.fn() }));
+
 vi.mock('../../hooks/useRuns', () => ({
-  useApproveRun: () => ({ mutateAsync: vi.fn().mockResolvedValue({}), isPending: false }),
+  useApproveRun:  () => ({ mutateAsync: approve, isPending: false }),
+  useScheduleRun: () => ({ mutateAsync: schedule, isPending: false }),
   useRejectRun:  () => ({ mutateAsync: vi.fn().mockResolvedValue({}), isPending: false }),
 }));
 
@@ -49,6 +52,8 @@ function wrapper({ children }: { children: React.ReactNode }) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  approve.mockResolvedValue({});
+  schedule.mockResolvedValue({});
   // Zustand store is a module-level singleton; reset per-run state so tests
   // don't leak platform selections / edit buffers into each other.
   useAppStore.setState({
@@ -146,7 +151,56 @@ describe('PostEditor', () => {
     fireEvent.click(tab('LinkedIn'));
     fireEvent.click(screen.getByRole('checkbox'));
 
-    const approveBtn = screen.getByRole('button', { name: /Approve/ });
-    expect(approveBtn).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Approve & Publish' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Approve & Schedule' })).toBeDisabled();
+  });
+
+  // Long enough to pass the 400–1200 character check on every platform.
+  const readyRun: RunDetail = {
+    ...mockRun,
+    draft_posts: [
+      makeDraft('facebook', 'A'.repeat(450)),
+      makeDraft('instagram', 'B'.repeat(450)),
+      makeDraft('linkedin', 'C'.repeat(450)),
+    ],
+  };
+
+  it('schedules all posts on Approve & Schedule', async () => {
+    render(<PostEditor run={readyRun} />, { wrapper });
+    fireEvent.click(screen.getByRole('button', { name: 'Approve & Schedule' }));
+    await waitFor(() =>
+      expect(schedule).toHaveBeenCalledWith({
+        id: 'run-1',
+        posts: {
+          facebook: 'A'.repeat(450),
+          instagram: 'B'.repeat(450),
+          linkedin: 'C'.repeat(450),
+        },
+      }),
+    );
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Approve & Publish', approve],
+    ['Approve & Schedule', schedule],
+  ])('sends an empty post for an unticked platform on %s', async (label, mutation) => {
+    render(<PostEditor run={readyRun} />, { wrapper });
+    fireEvent.click(tab('Instagram'));
+    fireEvent.click(screen.getByRole('checkbox'));
+    // The publish button gains a "(2)" suffix when a platform is left out.
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${label}`) }));
+    await waitFor(() => expect(mutation).toHaveBeenCalledTimes(1));
+    expect(mutation.mock.calls[0][0].posts).toEqual({
+      facebook: 'A'.repeat(450),
+      instagram: '',
+      linkedin: 'C'.repeat(450),
+    });
+  });
+
+  it('does not schedule a post that is too short', () => {
+    render(<PostEditor run={mockRun} />, { wrapper });
+    fireEvent.click(screen.getByRole('button', { name: 'Approve & Schedule' }));
+    expect(schedule).not.toHaveBeenCalled();
   });
 });

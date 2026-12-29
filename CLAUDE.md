@@ -21,8 +21,14 @@ CI uses `ruff==0.11.4`. Config is in `pyproject.toml` (target Python 3.12, line-
 
 ### Run tests
 ```bash
-# Integration tests — require real Supabase credentials in env
+# Backend unit tests (test_schema.py skips itself without Supabase credentials)
 pip install -r backend/requirements.txt
+cd backend && python -m pytest tests
+
+# Frontend unit tests
+cd frontend && npx vitest run
+
+# Integration tests — require real Supabase credentials in env, and write to that project
 pytest backend/tests/test_schema.py -v
 
 # Single test
@@ -54,6 +60,10 @@ discovering → generating → validating → [regenerating ↔ validating] → 
 
 The **human-review gate** is an in-memory `asyncio.Event` keyed by `run_id`. `resume()` / `reject()` signal the paused pipeline coroutine. On server restart, `_recover_approved` re-enters the pipeline from DB state — check this path when changing the approval flow.
 
+`awaiting_review` can also go to `scheduled` (approved, published by the Thursday job or "Publish Now"), and `scheduled` back to `awaiting_review` (cancelled).
+
+**Which platforms get published** is stored in `draft_posts.approved_at`. `_db_store_approved` sets it for approved platforms and clears it for the ones left out; `PublisherAgent` posts only drafts that have it, on every path including retry.
+
 Validation loops up to `MAX_REGEN = 2` times before proceeding to review regardless.
 
 ### Agent layer (`backend/agents/`)
@@ -78,26 +88,26 @@ Claude is called with `tool_choice={"type":"tool","name":"generate_posts"}` forc
 - **Layout**: Single `App.tsx` — sticky header, collapsible sidebar (`RunHistory`), main area switches between `PostEditor` (during `awaiting_review`) and `ActivityLog` / `DraftReview` for all other states.
 
 ### Auth
-`backend/auth.py` validates Cloudflare Access JWTs on every authenticated endpoint via `Depends(verify_jwt)`. Set `AUTH_DISABLED=true` in `.env` to bypass in local dev. Rate limiting is via `slowapi`.
+`backend/auth.py` checks a 6-digit PIN against bcrypt hashes (`POST /auth/login`) and issues a 7-day session JWT. Endpoints use `Depends(verify_session)`, or `Depends(require_admin)` to start, delete and retry runs. `GET /approve` (email link) is protected only by an HMAC token; read its key through `Settings.approval_secret`, which ignores values under 32 characters. Set `AUTH_DISABLED=true` in `.env` to skip the session check in local dev. Rate limiting is via `slowapi`.
 
 ### Budget guard
 `backend/budget.py` checks total Anthropic token cost for the current UTC day before any run starts. Controlled by `DAILY_COST_CAP_USD` (default `5.00`). Token pricing is hardcoded per model — update when switching models.
 
 ### Scheduler + trigger worker
-`backend/scheduler.py` writes a row to `run_triggers` on the configured day/hour (APScheduler). `backend/trigger_worker.py` polls that table every 30 s, claims pending rows, and calls `orchestrator.start()`. This decouples scheduling from the pipeline so restarts don't lose a scheduled trigger.
+`backend/scheduler.py` writes a row to `run_triggers` every Wednesday 9:00 (APScheduler; times are hardcoded, timezone is `SCHEDULE_TIMEZONE`), sends a reminder Thursday 9:00 and publishes `scheduled` runs Thursday 17:00. `backend/trigger_worker.py` polls that table every 5 s, claims pending rows, and calls `orchestrator.start()`. This decouples scheduling from the pipeline so restarts don't lose a scheduled trigger.
 
 ## Key env vars (dev defaults)
 
 | Var | Default | Effect |
 |---|---|---|
 | `PUBLISH_MODE` | `shadow` | Use `live` to post to real platforms |
-| `AUTH_DISABLED` | `false` | Set `true` to skip Cloudflare JWT check locally |
+| `AUTH_DISABLED` | `false` | Set `true` to skip the session check locally |
 | `BROWSER_WORKER_URL` | `http://browser-worker:8001` | Override for local browser-worker |
 | `DAILY_COST_CAP_USD` | `5.00` | Hard cap on Anthropic spend per UTC day |
 
 ## Database
 
-Schema lives in `supabase/migrations/20260425000000_initial_schema.sql`. Apply it once via the Supabase SQL Editor. Tables: `runs`, `run_events`, `draft_posts`, `publish_attempts`, `posted_links`, `run_triggers`, `prompts`. All Supabase calls go through the singleton in `backend/db/client.py`; blocking calls are wrapped in `asyncio.to_thread`.
+Schema lives in `supabase/migrations/`. Apply the files once each, oldest first, via the Supabase SQL Editor. Tables: `runs`, `run_events`, `draft_posts`, `publish_attempts`, `posted_links`, `run_triggers`, `prompts`. All Supabase calls go through the singleton in `backend/db/client.py`; blocking calls are wrapped in `asyncio.to_thread`.
 
 ## Content prompt
 

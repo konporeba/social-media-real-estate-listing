@@ -10,7 +10,7 @@ from typing import Any
 
 import structlog
 from auth import create_session_token, limiter, require_admin, verify_pin, verify_session
-from config import get_settings
+from config import MIN_APPROVAL_SECRET_LENGTH, get_settings
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, StreamingResponse
@@ -116,6 +116,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     log.info(
         "startup_begin", publish_mode=settings.publish_mode, auth_disabled=settings.auth_disabled
     )
+
+    if settings.email_approval_secret and not settings.approval_secret:
+        log.warning(
+            "email_approval_disabled",
+            reason=f"EMAIL_APPROVAL_SECRET is shorter than {MIN_APPROVAL_SECRET_LENGTH} characters",
+        )
 
     # Seed prompts table from disk if empty
     try:
@@ -340,6 +346,14 @@ async def get_run(
     return data
 
 
+def _approved_posts(body: ApproveRunRequest) -> dict[str, str]:
+    """Approved text per platform; an empty string means the platform was left out."""
+    posts = body.model_dump()
+    if not any(posts.values()):
+        raise HTTPException(status_code=422, detail="Approve at least one platform")
+    return posts
+
+
 @app.patch("/runs/{run_id}/approve", status_code=202)
 @limiter.limit("10/minute")
 async def approve_run(
@@ -352,11 +366,7 @@ async def approve_run(
     from agents.orchestrator import NotAwaitingReviewError
 
     orchestrator = request.app.state.orchestrator
-    approved_posts = {
-        "facebook": body.facebook,
-        "instagram": body.instagram,
-        "linkedin": body.linkedin,
-    }
+    approved_posts = _approved_posts(body)
     try:
         await orchestrator.resume(run_id, approved_posts)
     except NotAwaitingReviewError as exc:
@@ -377,11 +387,7 @@ async def schedule_run(
     from agents.orchestrator import NotAwaitingReviewError
 
     orchestrator = request.app.state.orchestrator
-    approved_posts = {
-        "facebook": body.facebook,
-        "instagram": body.instagram,
-        "linkedin": body.linkedin,
-    }
+    approved_posts = _approved_posts(body)
     try:
         await orchestrator.schedule_for_later(run_id, approved_posts)
     except NotAwaitingReviewError as exc:
@@ -541,10 +547,10 @@ async def email_approve(
     from tools.gmail import verify_approval_token
 
     settings = get_settings()
-    if not settings.email_approval_secret:
+    if not settings.approval_secret:
         raise HTTPException(status_code=404, detail="Email approval is not configured")
 
-    if not verify_approval_token(run_id, token, settings.email_approval_secret):
+    if not verify_approval_token(run_id, token, settings.approval_secret):
         raise HTTPException(status_code=403, detail="Invalid or expired approval token")
 
     orchestrator = request.app.state.orchestrator
